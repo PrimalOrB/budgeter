@@ -1,8 +1,18 @@
 // Service worker: makes Budgeter installable and opens it without a
 // connection. Only the app itself is cached; budget data (/graphql) and
 // anything from other sites (Auth0 sign-in, fonts) always go to the network.
+//
+// The server is a Heroku dyno that sleeps when idle and takes a while to wake.
+// If a page doesn't arrive within SLOW_MS, the worker shows waking.html, a
+// "starting up" screen that waits for the server and then reloads the page.
 const CACHE = "budgeter-v1";
-const SHELL = ["/", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
+const SPLASH = "/waking.html";
+const SHELL = ["/", SPLASH, "/manifest.json", "/icons/icon.svg", "/icons/icon-192.png", "/icons/icon-512.png"];
+const SLOW_MS = 1500;
+// after the server has answered, a slow page is just slow: don't show the
+// start-up screen again (it would reload into another slow page) for a while
+const WARM_MS = 5 * 60 * 1000;
+let warmUntil = 0;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
@@ -26,19 +36,22 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // pages: always the newest from the network; the cached shell when offline
+  // pages: always the newest from the network; the start-up screen while the
+  // server wakes; the cached shell when offline
   if (request.mode === "navigate") {
+    event.respondWith(navigate(request));
+    return;
+  }
+
+  // the start-up screen's check that the server is up
+  if (url.pathname === "/healthz") {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          // every page is the same app, so one copy serves any address
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE).then((cache) => cache.put("/", copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match("/"))
+      fetch(request).then((response) => {
+        if (response.ok) {
+          warmUntil = Date.now() + WARM_MS;
+        }
+        return response;
+      })
     );
     return;
   }
@@ -66,3 +79,29 @@ self.addEventListener("fetch", (event) => {
     })
   );
 });
+
+async function navigate(request) {
+  const network = fetch(request).then((response) => {
+    // every page is the same app, so one copy serves any address
+    if (response.ok) {
+      warmUntil = Date.now() + WARM_MS;
+      const copy = response.clone();
+      caches.open(CACHE).then((cache) => cache.put("/", copy));
+    }
+    return response;
+  });
+  const offline = () => caches.match("/").then((cached) => cached || Response.error());
+
+  const splash = Date.now() < warmUntil ? null : await caches.match(SPLASH);
+  if (!splash) {
+    return network.catch(offline);
+  }
+
+  const slow = new Promise((resolve) => setTimeout(resolve, SLOW_MS, "slow"));
+  const first = await Promise.race([network.catch(() => "offline"), slow]);
+  if (first === "slow") {
+    network.catch(() => {}); // keep waking the server; the splash reloads when it's up
+    return splash;
+  }
+  return first === "offline" ? offline() : first;
+}

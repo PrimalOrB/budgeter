@@ -44,6 +44,18 @@ const server = new ApolloServer({
   },
 });
 await server.start();
+
+// the start-up screen (client/public/waking.html) polls this while the dyno
+// wakes; it answers "ok" once the database is connected too
+app.get("/healthz", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (db.readyState === 1) {
+    res.send("ok");
+  } else {
+    res.status(503).send("starting");
+  }
+});
+
 app.use(
   "/graphql",
   cors(),

@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Budgeter</title>
+    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+    <!--
+      Shown by the service worker (sw.js) when the server is slow to answer,
+      which on Heroku means the dyno is waking up. It waits for /healthz, then
+      reloads the page the visitor asked for. The progress bar is an estimate
+      based on how long the last start took on this device.
+    -->
+    <script>
+      (function () {
+        var pref = "system";
+        try {
+          pref = localStorage.getItem("theme") || "system";
+        } catch (e) {}
+        var dark =
+          pref === "dark" ||
+          (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      })();
+    </script>
+    <style>
+      :root {
+        --bg: #f7f7f8;
+        --surface: #ffffff;
+        --text: #18181b;
+        --muted: #71717a;
+        --track: #e4e4e7;
+        --accent: #4f46e5;
+      }
+      :root[data-theme="dark"] {
+        --bg: #0b0b0e;
+        --surface: #16161b;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --track: #27272a;
+        --accent: #818cf8;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        background: var(--bg);
+        color: var(--text);
+        font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      main {
+        width: min(340px, 86vw);
+        text-align: center;
+      }
+      img {
+        width: 64px;
+        height: 64px;
+        border-radius: 16px;
+        animation: breathe 2.4s ease-in-out infinite;
+      }
+      h1 {
+        margin: 18px 0 4px;
+        font-size: 20px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0;
+        min-height: 1.4em;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .bar {
+        position: relative;
+        height: 6px;
+        margin: 22px 0 10px;
+        border-radius: 999px;
+        background: var(--track);
+        overflow: hidden;
+      }
+      .fill {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 0;
+        border-radius: inherit;
+        background: linear-gradient(90deg, var(--accent), #a855f7);
+      }
+      .fill::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+        animation: shimmer 1.4s linear infinite;
+      }
+      small {
+        color: var(--muted);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      button {
+        display: none;
+        margin: 18px auto 0;
+        padding: 8px 16px;
+        border: 0;
+        border-radius: 8px;
+        background: var(--accent);
+        color: #fff;
+        font: inherit;
+        font-size: 14px;
+        cursor: pointer;
+      }
+      @keyframes breathe {
+        50% {
+          transform: scale(0.94);
+          opacity: 0.8;
+        }
+      }
+      @keyframes shimmer {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(100%);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        img,
+        .fill::after {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="/icons/icon.svg" alt="" />
+      <h1>Budgeter is starting up</h1>
+      <p id="status">Waking up the server…</p>
+      <div class="bar" role="progressbar" aria-label="Starting up" aria-valuemin="0" aria-valuemax="100">
+        <div class="fill" id="fill"></div>
+      </div>
+      <small id="pct">0%</small>
+      <button id="retry" type="button">Try again</button>
+    </main>
+    <script>
+      (function () {
+        var STEPS = [
+          [0, "Waking up the server…"],
+          [0.25, "Starting the app…"],
+          [0.55, "Connecting to the database…"],
+          [0.8, "Almost there…"],
+        ];
+        var GIVE_UP_MS = 90000;
+
+        var expected = 12000; // a typical cold start; refined by the last real one
+        try {
+          var saved = Number(localStorage.getItem("bootMs"));
+          if (saved > 2000 && saved < GIVE_UP_MS) expected = saved;
+        } catch (e) {}
+
+        var fill = document.getElementById("fill");
+        var bar = fill.parentNode;
+        var status = document.getElementById("status");
+        var pct = document.getElementById("pct");
+        var retry = document.getElementById("retry");
+        var started = Date.now();
+        var done = false;
+
+        function show(fraction) {
+          var value = Math.round(fraction * 100);
+          fill.style.width = value + "%";
+          pct.textContent = value + "%";
+          bar.setAttribute("aria-valuenow", value);
+        }
+
+        // eases toward 95%: about 85% at the expected time, then crawls
+        function tick() {
+          if (done) return;
+          var t = (Date.now() - started) / expected;
+          var fraction = 0.95 * (1 - Math.exp(-2.2 * t));
+          show(fraction);
+          for (var i = STEPS.length - 1; i >= 0; i--) {
+            if (fraction >= STEPS[i][0]) {
+              status.textContent = STEPS[i][1];
+              break;
+            }
+          }
+          if (Date.now() - started > GIVE_UP_MS) {
+            status.textContent = "This is taking longer than usual.";
+            retry.style.display = "block";
+          }
+          requestAnimationFrame(tick);
+        }
+
+        function ready() {
+          done = true;
+          try {
+            localStorage.setItem("bootMs", String(Date.now() - started));
+          } catch (e) {}
+          status.textContent = "Ready";
+          show(1);
+          setTimeout(function () {
+            location.reload();
+          }, 300);
+        }
+
+        // Heroku holds a request open while the dyno boots, so one request
+        // usually waits out the whole start; retry if it errors or times out
+        function poll() {
+          if (done) return;
+          var controller = "AbortController" in window ? new AbortController() : null;
+          var timer = setTimeout(function () {
+            if (controller) controller.abort();
+          }, 30000);
+          fetch("/healthz", { cache: "no-store", signal: controller && controller.signal })
+            .then(function (res) {
+              if (res.ok) return ready();
+              throw new Error("not ready");
+            })
+            .catch(function () {
+              setTimeout(poll, 1000);
+            })
+            .then(function () {
+              clearTimeout(timer);
+            });
+        }
+
+        retry.addEventListener("click", function () {
+          location.reload();
+        });
+
+        tick();
+        poll();
+      })();
+    </script>
+  </body>
+</html>
